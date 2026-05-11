@@ -1,0 +1,385 @@
+index.html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>スイカゲーム風パズル</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <style>
+        body {
+            background-color: #f3f4f6;
+            touch-action: none; /* スワイプによるスクロールを防止 */
+            overflow: hidden;
+        }
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 400px;
+            margin: 0 auto;
+            aspect-ratio: 2 / 3;
+            background-color: #fef08a; /* 薄い黄色 */
+            border-radius: 8px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        /* ゲームオーバー時のオーバーレイ */
+        #game-over {
+            display: none;
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.7);
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body class="h-screen w-screen flex flex-col items-center justify-center font-sans">
+
+    <!-- ヘッダーUI -->
+    <div class="w-full max-w-[400px] flex justify-between items-end mb-2 px-2">
+        <div class="bg-white p-2 rounded shadow text-center w-1/2 mr-2">
+            <p class="text-xs text-gray-500 font-bold">スコア</p>
+            <p id="score-display" class="text-2xl font-bold text-gray-800">0</p>
+        </div>
+        <div class="bg-white p-2 rounded shadow text-center w-1/2 ml-2 flex flex-col items-center justify-center h-full">
+            <p class="text-xs text-gray-500 font-bold mb-1">NEXT</p>
+            <div id="next-fruit-display" class="text-3xl"></div>
+        </div>
+    </div>
+
+    <!-- ゲーム画面 -->
+    <div id="game-container">
+        <canvas id="game-canvas"></canvas>
+        
+        <!-- ゲームオーバー画面 -->
+        <div id="game-over">
+            <h2 class="text-4xl font-black text-red-400 mb-2 drop-shadow-md">GAME OVER</h2>
+            <p class="text-lg mb-6">最終スコア: <span id="final-score" class="text-2xl font-bold text-yellow-300">0</span></p>
+            <button id="restart-btn" class="bg-yellow-400 hover:bg-yellow-500 text-yellow-900 font-bold py-3 px-8 rounded-full shadow-lg transform transition active:scale-95 text-xl">
+                もう一度プレイ
+            </button>
+        </div>
+    </div>
+
+    <p class="text-gray-500 text-sm mt-4 text-center">タップまたはクリックでフルーツを落とす</p>
+
+    <script>
+        // フルーツの定義
+        const FRUITS = [
+            { id: 0, emoji: '🍒', radius: 16, color: '#ff0000', score: 1 },
+            { id: 1, emoji: '🍓', radius: 24, color: '#ff4040', score: 3 },
+            { id: 2, emoji: '🍇', radius: 34, color: '#800080', score: 6 },
+            { id: 3, emoji: '🍊', radius: 44, color: '#ffa500', score: 10 },
+            { id: 4, emoji: '🍋', radius: 54, color: '#ffff00', score: 15 },
+            { id: 5, emoji: '🍎', radius: 64, color: '#ff0000', score: 21 },
+            { id: 6, emoji: '🍏', radius: 76, color: '#00ff00', score: 28 },
+            { id: 7, emoji: '🍑', radius: 88, color: '#ffb6c1', score: 36 },
+            { id: 8, emoji: '🍍', radius: 102, color: '#ffd700', score: 45 },
+            { id: 9, emoji: '🍈', radius: 118, color: '#90ee90', score: 55 },
+            { id: 10, emoji: '🍉', radius: 140, color: '#008000', score: 66 },
+        ];
+
+        // Matter.jsのモジュール
+        const Engine = Matter.Engine,
+              Render = Matter.Render,
+              Runner = Matter.Runner,
+              Bodies = Matter.Bodies,
+              Composite = Matter.Composite,
+              Events = Matter.Events;
+
+        // ゲームの設定
+        const GAME_WIDTH = 400;
+        const GAME_HEIGHT = 600;
+        const WALL_THICKNESS = 60;
+        const DEAD_LINE_Y = 100; // この線を超えるとゲームオーバー判定
+
+        let engine;
+        let world;
+        let score = 0;
+        let currentFruitId = 0;
+        let nextFruitId = 0;
+        let previewX = GAME_WIDTH / 2;
+        let isDropping = false;
+        let isGameOver = false;
+
+        const canvas = document.getElementById('game-canvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = GAME_WIDTH;
+        canvas.height = GAME_HEIGHT;
+
+        // 次に落ちるフルーツをランダムに決定 (レベル0〜4の間)
+        function getRandomFruitId() {
+            return Math.floor(Math.random() * 5);
+        }
+
+        function updateUI() {
+            document.getElementById('score-display').innerText = score;
+            document.getElementById('next-fruit-display').innerText = FRUITS[nextFruitId].emoji;
+        }
+
+        function initGame() {
+            // エンジンの初期化
+            engine = Engine.create();
+            world = engine.world;
+            
+            // 物理演算の調整（少し弾ませる、摩擦を設定）
+            engine.gravity.y = 1.2;
+
+            // 壁と床の作成
+            const wallOptions = { isStatic: true, render: { fillStyle: '#d1d5db' } };
+            const ground = Bodies.rectangle(GAME_WIDTH / 2, GAME_HEIGHT + WALL_THICKNESS/2, GAME_WIDTH * 2, WALL_THICKNESS, wallOptions);
+            const leftWall = Bodies.rectangle(-WALL_THICKNESS/2, GAME_HEIGHT / 2, WALL_THICKNESS, GAME_HEIGHT * 2, wallOptions);
+            const rightWall = Bodies.rectangle(GAME_WIDTH + WALL_THICKNESS/2, GAME_HEIGHT / 2, WALL_THICKNESS, GAME_HEIGHT * 2, wallOptions);
+            
+            Composite.add(world, [ground, leftWall, rightWall]);
+
+            // 衝突判定イベント
+            Events.on(engine, 'collisionStart', handleCollision);
+
+            // 状態のリセット
+            score = 0;
+            isGameOver = false;
+            isDropping = false;
+            currentFruitId = getRandomFruitId();
+            nextFruitId = getRandomFruitId();
+            updateUI();
+            
+            document.getElementById('game-over').style.display = 'none';
+
+            // ループ開始
+            requestAnimationFrame(gameLoop);
+        }
+
+        // 衝突処理（フルーツの進化）
+        function handleCollision(event) {
+            const pairs = event.pairs;
+
+            for (let i = 0; i < pairs.length; i++) {
+                const bodyA = pairs[i].bodyA;
+                const bodyB = pairs[i].bodyB;
+
+                // 両方がフルーツであり、かつ同じ種類の場合
+                if (bodyA.fruitId !== undefined && bodyB.fruitId !== undefined) {
+                    if (bodyA.fruitId === bodyB.fruitId) {
+                        // 既に進化処理中の場合はスキップ（多重発火防止）
+                        if (bodyA.isMerging || bodyB.isMerging) continue;
+
+                        bodyA.isMerging = true;
+                        bodyB.isMerging = true;
+
+                        const mergedFruitId = bodyA.fruitId + 1;
+
+                        // スイカ同士は消えるだけにするか、そのままにするか（今回は最大レベルでストップ）
+                        if (mergedFruitId >= FRUITS.length) {
+                             Composite.remove(world, [bodyA, bodyB]);
+                             score += FRUITS[bodyA.fruitId].score * 2;
+                             updateUI();
+                             continue;
+                        }
+
+                        // 新しいフルーツの生成位置（2つのフルーツの中間）
+                        const newX = (bodyA.position.x + bodyB.position.x) / 2;
+                        const newY = (bodyA.position.y + bodyB.position.y) / 2;
+
+                        // 古いフルーツを削除
+                        Composite.remove(world, [bodyA, bodyB]);
+
+                        // スコア加算
+                        score += FRUITS[mergedFruitId].score;
+                        updateUI();
+
+                        // 少し遅延させて新しいフルーツを生成（弾けるエフェクトのような挙動を防ぐため）
+                        setTimeout(() => {
+                            const newFruit = createFruitBody(newX, newY, mergedFruitId);
+                            // 重なり解消のために少しだけランダムな力を加える
+                            Matter.Body.setVelocity(newFruit, {
+                                x: (Math.random() - 0.5) * 2,
+                                y: -1
+                            });
+                            Composite.add(world, newFruit);
+                        }, 10);
+                    }
+                }
+            }
+        }
+
+        // フルーツの物理ボディを作成する関数
+        function createFruitBody(x, y, fruitId) {
+            const fruitData = FRUITS[fruitId];
+            const body = Bodies.circle(x, y, fruitData.radius, {
+                restitution: 0.2, // 弾性（跳ね返り）
+                friction: 0.5,    // 摩擦
+                density: 0.001 * (fruitId + 1), // 大きいほど重くする
+                render: { visible: false } // カスタム描画するためデフォルトは非表示
+            });
+            body.fruitId = fruitId;
+            return body;
+        }
+
+        // フルーツを落とす
+        function dropFruit() {
+            if (isDropping || isGameOver) return;
+            isDropping = true;
+
+            const newFruit = createFruitBody(previewX, 50, currentFruitId);
+            Composite.add(world, newFruit);
+
+            currentFruitId = nextFruitId;
+            nextFruitId = getRandomFruitId();
+            updateUI();
+
+            // クールダウン（1秒後に次のフルーツを落とせるようにする）
+            setTimeout(() => {
+                if (!isGameOver) {
+                    isDropping = false;
+                }
+            }, 1000);
+        }
+
+        // 入力処理 (マウス & タッチ)
+        function handleMove(e) {
+            if (isGameOver) return;
+            const rect = canvas.getBoundingClientRect();
+            // クライアントの座標をCanvasの内部座標に変換
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const scaleX = canvas.width / rect.width;
+            let x = (clientX - rect.left) * scaleX;
+            
+            // 画面端にはみ出さないように制限
+            const radius = FRUITS[currentFruitId].radius;
+            x = Math.max(radius, Math.min(x, GAME_WIDTH - radius));
+            previewX = x;
+        }
+
+        canvas.addEventListener('mousemove', handleMove);
+        canvas.addEventListener('touchmove', handleMove, { passive: false });
+        
+        canvas.addEventListener('click', dropFruit);
+        canvas.addEventListener('touchend', (e) => {
+            e.preventDefault(); // タッチデバイスでのダブルタップズームなどを防ぐ
+            dropFruit();
+        }, { passive: false });
+
+        // ゲームのメインループ（描画と物理演算の更新）
+        function gameLoop() {
+            if (isGameOver) return;
+
+            // 物理エンジンの更新
+            Engine.update(engine, 1000 / 60);
+
+            // 描画のリセット
+            ctx.clearRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+            // デッドラインの描画（危険ライン）
+            ctx.beginPath();
+            ctx.moveTo(0, DEAD_LINE_Y);
+            ctx.lineTo(GAME_WIDTH, DEAD_LINE_Y);
+            ctx.setLineDash([5, 5]);
+            ctx.strokeStyle = 'rgba(255, 0, 0, 0.5)';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // 落下前のプレビュー描画
+            if (!isDropping) {
+                const previewFruit = FRUITS[currentFruitId];
+                ctx.globalAlpha = 0.5; // 半透明
+                drawFruit(previewX, 50, 0, previewFruit);
+                
+                // ガイドライン
+                ctx.beginPath();
+                ctx.moveTo(previewX, 50 + previewFruit.radius);
+                ctx.lineTo(previewX, GAME_HEIGHT);
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.1)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                
+                ctx.globalAlpha = 1.0;
+            }
+
+            // ワールド内のすべてのボディを描画しつつ、ゲームオーバー判定を行う
+            let isOver = false;
+            const bodies = Composite.allBodies(world);
+            
+            for (let i = 0; i < bodies.length; i++) {
+                const body = bodies[i];
+
+                if (body.fruitId !== undefined) {
+                    const fruitData = FRUITS[body.fruitId];
+                    drawFruit(body.position.x, body.position.y, body.angle, fruitData);
+
+                    // ゲームオーバー判定
+                    // デッドラインより上で、かつ動きがほぼ止まっている場合
+                    if (body.position.y - fruitData.radius < DEAD_LINE_Y) {
+                        if (body.speed < 0.5) {
+                             isOver = true;
+                        }
+                    }
+                }
+            }
+
+            if (isOver) {
+                triggerGameOver();
+            } else {
+                requestAnimationFrame(gameLoop);
+            }
+        }
+
+        // フルーツの描画関数
+        function drawFruit(x, y, angle, fruitData) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.rotate(angle);
+
+            // 背景の円
+            ctx.beginPath();
+            ctx.arc(0, 0, fruitData.radius, 0, 2 * Math.PI);
+            ctx.fillStyle = '#ffffff'; // 少し白を混ぜて明るく
+            ctx.fill();
+            
+            // 枠線
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = 'rgba(0,0,0,0.1)';
+            ctx.stroke();
+
+            // 絵文字の描画
+            ctx.font = `${fruitData.radius * 1.3}px Arial`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            // Mac等で絵文字が少しズレるのを微調整
+            ctx.fillText(fruitData.emoji, 0, fruitData.radius * 0.1); 
+
+            ctx.restore();
+        }
+
+        function triggerGameOver() {
+            isGameOver = true;
+            document.getElementById('final-score').innerText = score;
+            document.getElementById('game-over').style.display = 'flex';
+        }
+
+        document.getElementById('restart-btn').addEventListener('click', () => {
+            Matter.Engine.clear(engine);
+            Matter.World.clear(world);
+            initGame();
+        });
+
+        // ゲーム起動
+        initGame();
+
+    </script>
+</body>
+</html>
